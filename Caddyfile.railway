@@ -1,0 +1,147 @@
+:{$PORT:8080} {
+    # Enable Gzip compression for better performance
+    encode gzip {
+        minimum_length 1000
+    }
+    
+    # Security Headers
+    header {
+        X-Frame-Options "DENY"
+        X-Content-Type-Options "nosniff"
+        X-XSS-Protection "1; mode=block"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+    
+    # IP Allowlist (optional - controlled by ENABLE_IP_FILTER)
+    @blocked {
+        expression `"{$ENABLE_IP_FILTER:false}" == "true"`
+        not remote_ip {$ALLOWED_IPS:0.0.0.0/0}
+        not path /health /ready
+    }
+    handle @blocked {
+        respond "Access Denied" 403
+    }
+    
+    # Health check endpoint (no auth required)
+    @health {
+        path /health
+    }
+    handle @health {
+        respond "OK" 200
+    }
+    
+    # Ready check endpoint
+    @ready {
+        path /ready
+    }
+    handle @ready {
+        reverse_proxy docling-serve:5001 {
+            # Disable health checks to allow sleep mode
+            health_interval 0
+        }
+    }
+    
+    # API v1 endpoints with Bearer token authentication
+    @api_v1 {
+        path /v1/*
+    }
+    
+    @api_auth {
+        header Authorization "Bearer {$CADDY_AUTHORIZATION}"
+        path /v1/*
+    }
+    
+    # Handle authenticated API requests
+    handle @api_auth {
+        header {
+            X-Content-Type-Options "nosniff"
+            X-API-Version "1.0"
+            Cache-Control "no-store, no-cache, must-revalidate, private"
+        }
+        
+        reverse_proxy docling-serve:5001 {
+            header_up X-Real-IP {remote_host}
+            # Disable health checks to allow sleep mode
+            health_interval 0
+        }
+    }
+    
+    # Reject unauthorized API requests
+    handle @api_v1 {
+        header Content-Type "application/json"
+        respond `{"error": "unauthorized", "message": "Invalid or missing Bearer token in Authorization header"}` 401
+    }
+    
+    # Documentation endpoints (public access)
+    @docs {
+        path /docs /docs/* /scalar /scalar/* /openapi.json /redoc /redoc/*
+    }
+    handle @docs {
+        reverse_proxy docling-serve:5001 {
+            # Disable health checks to allow sleep mode
+            health_interval 0
+        }
+    }
+    
+    # UI endpoint with Basic Authentication
+    @ui {
+        path /ui /ui/*
+    }
+    handle @ui {
+        basic_auth {
+            {$CADDY_USERNAME} {$CADDY_PASSWORD_HASH}
+        }
+        
+        # UI-specific headers for Gradio
+        header {
+            X-Frame-Options "SAMEORIGIN"
+            Content-Security-Policy "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: wss: https:; img-src * data: blob:; media-src * data: blob:;"
+        }
+        
+        reverse_proxy docling-serve:5001 {
+            # Disable health checks to allow sleep mode
+            health_interval 0
+        }
+    }
+    
+    # Static files and assets for UI
+    @static {
+        path /assets/* /static/* /_app/* /favicon.ico
+    }
+    handle @static {
+        reverse_proxy docling-serve:5001 {
+            # Disable health checks to allow sleep mode
+            health_interval 0
+        }
+    }
+    
+    # WebSocket support for Gradio UI
+    @websocket {
+        header Connection *Upgrade*
+        header Upgrade websocket
+    }
+    handle @websocket {
+        reverse_proxy docling-serve:5001 {
+            # Disable health checks to allow sleep mode
+            health_interval 0
+        }
+    }
+    
+    # Root - redirect to docs
+    handle / {
+        redir /docs permanent
+    }
+    
+    # All other endpoints with Basic Authentication
+    handle {
+        basic_auth {
+            {$CADDY_USERNAME} {$CADDY_PASSWORD_HASH}
+        }
+        
+        reverse_proxy docling-serve:5001 {
+            header_up X-Real-IP {remote_host}
+            # Disable health checks to allow sleep mode
+            health_interval 0
+        }
+    }
+}
